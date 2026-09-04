@@ -13,7 +13,7 @@ const args = process.argv.slice(2);
 const noPush = args.includes('--no-push');
 const withBackfill = args.includes('--backfill');
 const dateArg = args.includes('--date') ? args[args.indexOf('--date') + 1] : null;
-const LOOKBACK = 14; // 补录时回溯的天数上限
+const LOOKBACK = Number(process.env.BACKFILL_DAYS || 14); // 补录回溯天数（可用 BACKFILL_DAYS 覆盖，默认 14）
 
 // 本地日期（Asia/Shanghai，本机时区即 GMT+8）
 function todayStr() {
