@@ -157,19 +157,37 @@ if (status.trim()) {
 
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-// 推送带重试：本机走系统代理，GitHub 偶发 "CONNECT tunnel failed 502" / "SSL handshake failed"，
-// 重试一次通常就能过；全部失败才记为失败（积压的 commit 下次运行会继续自动补推）
-function pushRemote(r, tries = 3) {
+// 推送带重试：HTTPS 常被本机代理/schannel 或过期 token 卡住 → 优先走配置好的 SSH 密钥通道。
+// 每个 remote 直接用 SSH URL 推送（不改仓库 remote 配置），失败再回退原 HTTPS URL。
+const SSH_PUSH_URL = {
+  origin:  { url: 'git@github.com:m19924772723/workbuddy.git', key: 'C:/Users/1/.ssh/id_ed25519_gh' },
+  gitee:   { url: 'git@gitee.com:o19924772723/workbuddy.git',  key: 'C:/Users/1/.ssh/id_ed25519_mirror' },
+  atomgit: { url: null, key: null }, // AtomGit 无 SSH key，沿用 HTTPS（token 有效）
+};
+function sshPushEnv(key) {
+  return {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_SSH_COMMAND: `ssh -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4`,
+  };
+}
+function pushRemote(r, tries = 2) {
   let lastErr = '';
-  for (let i = 1; i <= tries; i++) {
-    try {
-      git('push', r, 'HEAD:main');
-      return i === 1 ? '推送成功' : `推送成功（第${i}次）`;
-    } catch (e) {
-      lastErr = ((e.stderr || e.message || '').toString())
-        .replace(/https?:\/\/[^@\s]+@/g, '***@')
-        .split('\n').slice(0, 2).join(' | ');
-      if (i < tries) sleepSync(4000);
+  const cfg = SSH_PUSH_URL[r] || {};
+  const attempts = [];
+  if (cfg.url && cfg.key) attempts.push({ url: cfg.url, env: sshPushEnv(cfg.key) }); // SSH 优先
+  attempts.push({ url: r, env: process.env });                                       // HTTPS 回退
+  for (const a of attempts) {
+    for (let i = 1; i <= tries; i++) {
+      try {
+        execFileSync(GIT, ['push', a.url, 'HEAD:main'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: a.env });
+        return `推送成功${a.url.startsWith('git@') ? '（SSH）' : ''}${i > 1 ? `（第${i}次）` : ''}`;
+      } catch (e) {
+        lastErr = ((e.stderr || e.message || '').toString())
+          .replace(/https?:\/\/[^@\s]+@/g, '***@')
+          .split('\n').slice(0, 2).join(' | ');
+        if (i < tries) sleepSync(3000);
+      }
     }
   }
   return `推送失败 — ${lastErr}`;
